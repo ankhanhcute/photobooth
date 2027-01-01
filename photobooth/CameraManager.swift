@@ -18,7 +18,7 @@ final class CameraManager {
     /// Current state, used by the UI to decide what to show.
     private(set) var status: Status = .idle
 
-    /// Latest hand joints from Vision, in Vision's normalized coordinates.
+    /// Latest hand joints and mouth from Vision, in Vision's normalized coordinates.
     private(set) var handPose = HandPoseResult.empty
 
     /// The session the preview layer renders from.
@@ -83,6 +83,11 @@ final class CameraManager {
         handPose = .empty
     }
 
+    /// Turns mouth tracking on or off. It's only needed while there's frost.
+    func setTracksMouth(_ isOn: Bool) {
+        frameGrabber.setTracksMouth(isOn)
+    }
+
     /// Returns the latest camera frame as an image, mirrored to match the preview.
     func captureStill() -> CGImage? {
         guard let pixelBuffer = frameGrabber.latestFrame() else { return nil }
@@ -132,7 +137,7 @@ final class CameraManager {
 }
 
 /// Receives frames on a background queue, remembers only the newest one,
-/// and runs hand pose detection on each frame.
+/// and runs hand pose and mouth detection on the frames.
 /// A lock protects the stored frame because it is written on the frame queue
 /// and read on the main thread.
 nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
@@ -155,6 +160,19 @@ nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBu
         return request
     }()
 
+    private var tracksMouth = false
+
+    /// Face detection state. Only touched on the frame queue.
+    private let faceRequest = VNDetectFaceLandmarksRequest()
+    private var blowDetector = BlowDetector()
+    private var mouth: MouthPose?
+
+    func setTracksMouth(_ isOn: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        tracksMouth = isOn
+    }
+
     func latestFrame() -> CVPixelBuffer? {
         lock.lock()
         defer { lock.unlock() }
@@ -167,14 +185,15 @@ nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBu
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lock.lock()
         latest = pixelBuffer
+        let tracksMouth = tracksMouth
         lock.unlock()
 
-        detectHands(in: pixelBuffer)
+        detect(in: pixelBuffer, tracksMouth: tracksMouth)
     }
 
     /// Runs Vision synchronously on the frame queue. While this runs, newer
     /// frames are dropped by the output, so detection never piles up.
-    private func detectHands(in pixelBuffer: CVPixelBuffer) {
+    private func detect(in pixelBuffer: CVPixelBuffer, tracksMouth: Bool) {
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up)
         let imageSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer),
                                height: CVPixelBufferGetHeight(pixelBuffer))
@@ -198,6 +217,25 @@ nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBu
         }
 
         frameNumber += 1
-        onHandPose?(HandPoseResult(joints: joints, imageSize: imageSize, frameNumber: frameNumber))
+        if !tracksMouth {
+            mouth = nil
+            _ = blowDetector.stop()
+        } else if frameNumber.isMultiple(of: 2) {
+            // Every other frame is plenty for a breath, and keeps the hands smooth.
+            mouth = detectMouth(with: handler, imageSize: imageSize)
+        }
+        onHandPose?(HandPoseResult(joints: joints, imageSize: imageSize,
+                                   frameNumber: frameNumber, mouth: mouth))
+    }
+
+    /// Looks at the biggest face, which is the person closest to the camera.
+    private func detectMouth(with handler: VNImageRequestHandler, imageSize: CGSize) -> MouthPose? {
+        try? handler.perform([faceRequest])
+        let biggest = faceRequest.results?.max { $0.boundingBox.width < $1.boundingBox.width }
+        guard let biggest else {
+            _ = blowDetector.stop()
+            return nil
+        }
+        return blowDetector.mouthPose(of: biggest, imageSize: imageSize)
     }
 }

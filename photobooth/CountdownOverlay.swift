@@ -1,45 +1,39 @@
 import SwiftUI
 
-/// A bouncy 3-2-1 bubble shown over the camera before each shot.
-/// Labels sit on frosted white chips so they read over any camera image or frost.
+/// The 3-2-1 before each shot: one thin number, and a dot per photo.
+/// A soft shadow keeps the white readable over any camera image or frost.
 struct CountdownOverlay: View {
     let number: Int
     let shot: Int
     let totalShots: Int
 
     var body: some View {
-        VStack(spacing: 16) {
-            Text("Shot \(shot) of \(totalShots)")
-                .font(.system(.title3, design: .rounded).bold())
-                .foregroundStyle(Theme.rose)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .background(FrostedGlass(shape: Capsule()))
-
+        VStack(spacing: 20) {
             Text("\(number)")
-                .font(.system(size: 110, weight: .heavy, design: .rounded))
-                .foregroundStyle(.white)
-                .frame(width: 190, height: 190)
-                .background(Circle().fill(Theme.rose))
-                .overlay(Circle().strokeBorder(.white, lineWidth: 6))
-                .shadow(color: Theme.rose.opacity(0.3), radius: 18, y: 8)
-                // A new id per number makes each one pop in with the transition.
+                .font(.system(size: 200, weight: .thin))
+                .monospacedDigit()
+                // A new id per number makes each one fade in with the transition.
                 .id(number)
-                .transition(.scale(scale: 0.3).combined(with: .opacity))
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
 
-            Text(number == 1 ? "Smile! 😊" : "Get ready ✨")
-                .font(.system(.title2, design: .rounded).bold())
-                .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .background(FrostedGlass(shape: Capsule()))
+            HStack(spacing: 10) {
+                ForEach(1...totalShots, id: \.self) { index in
+                    Circle()
+                        .fill(.white.opacity(index <= shot ? 1 : 0.35))
+                        .frame(width: 7, height: 7)
+                }
+            }
         }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.35), radius: 1.5)
+        .shadow(color: .black.opacity(0.35), radius: 18)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(number), photo \(shot) of \(totalShots)")
     }
 }
 
 #Preview {
-    CountdownOverlay(number: 3, shot: 1, totalShots: 4)
+    CountdownOverlay(number: 3, shot: 2, totalShots: 4)
         .padding(40)
         .background(.gray)
-        .preferredColorScheme(.light)
 }

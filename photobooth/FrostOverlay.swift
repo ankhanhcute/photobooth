@@ -4,11 +4,14 @@ import CoreImage.CIFilterBuiltins
 import Observation
 
 /// Shared look of the frost, so the screen and the saved photos match.
-enum FrostStyle {
-    /// Opacity of the white base layer.
-    static let whiteOpacity: CGFloat = 0.55
+nonisolated enum FrostStyle {
+    /// Opacity of the white base layer where the frost is thickest.
+    static let whiteOpacity: CGFloat = 0.74
     /// Opacity of the grain texture drawn over the white.
-    static let textureOpacity: CGFloat = 0.35
+    static let textureOpacity: CGFloat = 0.47
+    /// Mask strength of the frost that's there from the start. Breathing on the
+    /// glass builds it up from here to 1, so a breath shows on frosted glass too.
+    static let startingThickness: CGFloat = 0.75
     /// Size of one texture tile, in view points.
     static let textureTileSize: CGFloat = 256
 
@@ -32,7 +35,7 @@ enum FrostStyle {
 }
 
 /// Owns the frost mask, where opaque means frost is visible and transparent
-/// means it has been wiped away. Drawing happens on a background queue.
+/// means it has been wiped away. In between is thinner frost. Drawing happens on a background queue.
 /// SwiftUI only sees a new snapshot when publishMask() runs.
 @Observable
 final class FrostModel {
@@ -54,6 +57,31 @@ final class FrostModel {
     func reset() {
         canvas.reset()
         publishMask()
+    }
+
+    /// Clears all the frost, leaving bare glass to breathe on.
+    func clear() {
+        canvas.clear()
+        publishMask()
+    }
+
+    /// How far the current breath has spread, in view points, and when it was
+    /// last fed. Nil between breaths.
+    @ObservationIgnored private var breath: (radius: CGFloat, date: Date)?
+
+    /// Called every camera frame with the mouth's position while the person is
+    /// blowing, or nil when they aren't. Frost spreads out from the mouth for
+    /// as long as the breath lasts.
+    func updateBreath(from mouth: CGPoint?, at date: Date = .now) {
+        guard let mouth else {
+            breath = nil
+            return
+        }
+        // Capped, so a stall doesn't make the frost jump.
+        let elapsed = breath.map { min(date.timeIntervalSince($0.date), 0.1) } ?? 0
+        let radius = (breath?.radius ?? 70) + 240 * elapsed
+        breath = (radius, date)
+        canvas.freeze(at: mouth, radius: radius)
     }
 
     /// Hands SwiftUI a new mask snapshot, if anything was drawn since the last one.
@@ -168,12 +196,72 @@ nonisolated final class FrostMaskCanvas: @unchecked Sendable {
         }
     }
 
+    /// Thickens the frost in a soft circle, with ice crystals growing at its edge.
+    /// Each call adds a little, so the frost builds up over about a second.
+    func freeze(at point: CGPoint, radius: CGFloat) {
+        queue.async { [self] in
+            guard let context, let brush, radius > 0 else { return }
+            context.saveGState()
+            context.setAlpha(0.12)
+            context.drawRadialGradient(brush,
+                                       startCenter: point, startRadius: 0,
+                                       endCenter: point, endRadius: radius,
+                                       options: [])
+
+            // More crystals as the edge gets longer.
+            context.setAlpha(0.8)
+            context.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.setLineCap(.round)
+            for _ in 0..<(2 + Int(radius / 90)) {
+                let angle = CGFloat.random(in: 0...(2 * .pi))
+                let distance = radius * .random(in: 0.55...0.95)
+                addCrystal(to: context,
+                           from: CGPoint(x: point.x + cos(angle) * distance,
+                                         y: point.y + sin(angle) * distance),
+                           angle: angle + .random(in: -0.6...0.6),
+                           length: .random(in: 22...60))
+            }
+            context.restoreGState()
+            hasChanges = true
+        }
+    }
+
+    /// Draws a feather of ice: a stem with pairs of barbs that shrink toward the tip.
+    private func addCrystal(to context: CGContext, from start: CGPoint, angle: CGFloat, length: CGFloat) {
+        func end(_ origin: CGPoint, _ angle: CGFloat, _ length: CGFloat) -> CGPoint {
+            CGPoint(x: origin.x + cos(angle) * length, y: origin.y + sin(angle) * length)
+        }
+        context.setLineWidth(2)
+        context.move(to: start)
+        context.addLine(to: end(start, angle, length))
+        context.strokePath()
+
+        context.setLineWidth(1.5)
+        for step in 1...4 {
+            let progress = CGFloat(step) / 5
+            let joint = end(start, angle, length * progress)
+            for side in [-1.0, 1.0] as [CGFloat] {
+                context.move(to: joint)
+                context.addLine(to: end(joint, angle + side * .pi / 3, length * 0.35 * (1 - progress * 0.7)))
+            }
+        }
+        context.strokePath()
+    }
+
     func reset() {
+        fill(thickness: FrostStyle.startingThickness)
+    }
+
+    func clear() {
+        fill(thickness: 0)
+    }
+
+    private func fill(thickness: CGFloat) {
         queue.async { [self] in
             guard let context else { return }
             context.saveGState()
             context.setBlendMode(.copy)
-            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: thickness))
             context.fill(CGRect(origin: .zero, size: viewSize))
             context.restoreGState()
             hasChanges = true
@@ -201,7 +289,7 @@ nonisolated final class FrostMaskCanvas: @unchecked Sendable {
             if let oldMask = context?.makeImage() {
                 newContext.draw(oldMask, in: pixelRect)
             } else {
-                newContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                newContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: FrostStyle.startingThickness))
                 newContext.fill(pixelRect)
             }
 
@@ -249,7 +337,7 @@ struct FrostOverlay: View {
                 Image(decorative: mask, scale: 1)
                     .resizable()
             } else {
-                Color.white
+                Color.white.opacity(FrostStyle.startingThickness)
             }
         }
         .allowsHitTesting(false)

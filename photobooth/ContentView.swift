@@ -92,6 +92,14 @@ struct ContentView: View {
                                 Label("Reset frost", systemImage: "arrow.counterclockwise")
                             }
                             .buttonStyle(FrostedPillButtonStyle())
+
+                            Button {
+                                frost.clear()
+                            } label: {
+                                Label("Clear", systemImage: "wind")
+                            }
+                            .buttonStyle(FrostedPillButtonStyle())
+                            .help("Clear the frost, then blow at the camera to freeze the screen again")
                         }
                     }
                     .toggleStyle(PillToggleStyle())
@@ -106,7 +114,8 @@ struct ContentView: View {
         .onChange(of: camera.handPose.frameNumber) {
             handleHandPose(camera.handPose)
         }
-        .onChange(of: showsFrost) {
+        .onChange(of: showsFrost, initial: true) {
+            camera.setTracksMouth(showsFrost)
             // Switching it back on starts with fresh frost.
             if showsFrost { frost.reset() }
         }
@@ -126,7 +135,7 @@ struct ContentView: View {
         for shot in 1...Self.totalShots {
             shotNumber = shot
             for number in [3, 2, 1] {
-                withAnimation(.spring(duration: 0.4, bounce: 0.5)) {
+                withAnimation(.smooth(duration: 0.3)) {
                     countdown = number
                 }
                 try? await Task.sleep(for: .seconds(1))
@@ -175,6 +184,13 @@ struct ContentView: View {
             frost.updateWipe(indexTip: indexTip,
                              middleTip: viewPoint(.middleTip),
                              handSize: handSize)
+            // Blowing grows the frost back from the mouth.
+            frost.updateBreath(from: result.mouth.flatMap { mouth in
+                guard mouth.isBlowing else { return nil }
+                return HandPoseOverlay.viewPoint(fromVision: mouth.visionLocation,
+                                                 imageSize: result.imageSize,
+                                                 viewSize: viewSize)
+            })
             // One snapshot per frame, after all of this frame's wipes.
             frost.publishMask()
         }
