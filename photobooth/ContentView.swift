@@ -19,6 +19,8 @@ struct ContentView: View {
     @AppStorage("showsSnow") private var showsSnow = true
     /// Set from the View menu, for checking the hand tracking.
     @AppStorage("showsHandDots") private var showsHandDots = false
+    /// Where the tracked fingertip was last seen, in Vision's coordinates.
+    @State private var lastTip: CGPoint?
     /// Size of the camera area, used to convert hand points to view points.
     @State private var viewSize: CGSize = .zero
 
@@ -162,11 +164,22 @@ struct ContentView: View {
         }
     }
 
-    /// Converts the first hand's key joints to view points and passes them to
-    /// the frost and the snow every frame. Missing joints are passed as nil.
+    /// Converts the hand's key joints to view points and passes them to the
+    /// frost and the snow every frame. Missing joints are passed as nil.
     private func handleHandPose(_ result: HandPoseResult) {
+        // Vision can swap the order of two hands between frames, so stay with
+        // the one whose fingertip is closest to where it was.
+        let tips = result.joints.filter(\.isIndexTip)
+        func distance(_ joint: HandJoint) -> CGFloat {
+            guard let last = lastTip else { return 0 }
+            return hypot(joint.visionLocation.x - last.x, joint.visionLocation.y - last.y)
+        }
+        let tip = tips.min { distance($0) < distance($1) }
+        let hand = tip?.handIndex ?? 0
+        lastTip = tip?.visionLocation ?? lastTip
+
         func viewPoint(_ name: VNHumanHandPoseObservation.JointName) -> CGPoint? {
-            guard let joint = result.joint(name) else { return nil }
+            guard let joint = result.joint(name, hand: hand) else { return nil }
             return HandPoseOverlay.viewPoint(fromVision: joint.visionLocation,
                                              imageSize: result.imageSize,
                                              viewSize: viewSize)
@@ -181,9 +194,7 @@ struct ContentView: View {
 
         let indexTip = viewPoint(.indexTip)
         if showsFrost {
-            frost.updateWipe(indexTip: indexTip,
-                             middleTip: viewPoint(.middleTip),
-                             handSize: handSize)
+            frost.updateWipe(indexTip: indexTip, handSize: handSize)
             // Blowing grows the frost back from the mouth.
             frost.updateBreath(from: result.mouth.flatMap { mouth in
                 guard mouth.isBlowing else { return nil }
@@ -191,8 +202,6 @@ struct ContentView: View {
                                                  imageSize: result.imageSize,
                                                  viewSize: viewSize)
             })
-            // One snapshot per frame, after all of this frame's wipes.
-            frost.publishMask()
         }
 
         if showsSnow {

@@ -46,13 +46,6 @@ final class FrostModel {
     /// Stored at half resolution, since the edges are soft anyway.
     @ObservationIgnored private let canvas = FrostMaskCanvas(scale: 0.5)
 
-    /// Erases a soft-edged circle from the frost. Point and radius are in view points.
-    /// This only queues drawing into the bitmap. The change appears on screen
-    /// at the next publishMask().
-    func wipe(at point: CGPoint, radius: CGFloat) {
-        canvas.wipe(at: point, radius: radius)
-    }
-
     /// Fills the whole mask again so the frost covers everything.
     func reset() {
         canvas.reset()
@@ -85,38 +78,37 @@ final class FrostModel {
     }
 
     /// Hands SwiftUI a new mask snapshot, if anything was drawn since the last one.
-    /// Call once per frame, after all of that frame's wipes.
+    /// Call once per display frame, after all of that frame's drawing.
     func publishMask() {
         canvas.snapshotIfChanged { image in
             self.maskImage = image
         }
     }
 
-    /// Called every camera frame with the first hand's points, already
-    /// converted to view coordinates. Values are nil when not detected.
+    @ObservationIgnored private var stroke = FrostStroke()
+    @ObservationIgnored private var lastHandSize: CGFloat = 100
+
+    /// Called every camera frame with the hand's points, already converted to
+    /// view coordinates. Values are nil when not detected.
     /// - Parameters:
     ///   - indexTip: Index fingertip.
-    ///   - middleTip: Middle fingertip.
     ///   - handSize: Wrist to middle-finger knuckle distance, in view points.
-    var prevIndex: CGPoint? = nil
-    var lastHandSize: CGFloat = 100
-
-    func updateWipe(indexTip: CGPoint?, middleTip: CGPoint?, handSize: CGFloat?) {   // ← opens
-        guard let index = indexTip else {
-            prevIndex = nil
-            return
+    func updateWipe(indexTip: CGPoint?, handSize: CGFloat?) {
+        if let handSize {
+            lastHandSize = handSize
         }
-        if let newSize = handSize {
-            lastHandSize = newSize
+        stroke.aim(at: indexTip, radius: min(max(lastHandSize * 0.4, 15), 80), now: .now)
+    }
+
+    /// Called every display frame: moves the wipe along and shows the result.
+    func advance() {
+        let dabs = stroke.advance(now: .now)
+        if !dabs.isEmpty {
+            canvas.wipe(dabs)
         }
-        let size = lastHandSize
+        publishMask()
+    }
 
-        let k: CGFloat = 0.4
-        let radius = min(max(size * k, 15), 80)
-
-        wipe(at: index, radius: radius)
-        prevIndex = index
-    }   // ← closes
     /// Rebuilds the mask bitmap for a new view size, keeping existing wipes
     /// by stretching the old mask into the new one.
     func resize(to size: CGSize) {
@@ -180,17 +172,20 @@ nonisolated final class FrostMaskCanvas: @unchecked Sendable {
         self.scale = scale
     }
 
-    func wipe(at point: CGPoint, radius: CGFloat) {
+    /// Erases soft-edged circles from the frost.
+    func wipe(_ dabs: [FrostStroke.Dab]) {
         queue.async { [self] in
-            guard let context, let brush, radius > 0 else { return }
+            guard let context, let brush else { return }
             context.saveGState()
             // destinationOut keeps the existing mask but removes alpha wherever
             // the brush is opaque: result = existing * (1 - brushAlpha).
             context.setBlendMode(.destinationOut)
-            context.drawRadialGradient(brush,
-                                       startCenter: point, startRadius: 0,
-                                       endCenter: point, endRadius: radius,
-                                       options: [])
+            for dab in dabs {
+                context.drawRadialGradient(brush,
+                                           startCenter: dab.center, startRadius: 0,
+                                           endCenter: dab.center, endRadius: dab.radius,
+                                           options: [])
+            }
             context.restoreGState()
             hasChanges = true
         }
@@ -338,6 +333,14 @@ struct FrostOverlay: View {
                     .resizable()
             } else {
                 Color.white.opacity(FrostStyle.startingThickness)
+            }
+        }
+        .background {
+            // Drives the wipe at the display's pace, not the camera's.
+            TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
+                Color.clear.onChange(of: timeline.date) {
+                    frost.advance()
+                }
             }
         }
         .allowsHitTesting(false)
