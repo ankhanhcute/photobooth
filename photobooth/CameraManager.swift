@@ -18,7 +18,7 @@ final class CameraManager {
     /// Current state, used by the UI to decide what to show.
     private(set) var status: Status = .idle
 
-    /// Latest hand joints from Vision, in Vision's normalized coordinates.
+    /// Latest hand joints and mouth from Vision, in Vision's normalized coordinates.
     private(set) var handPose = HandPoseResult.empty
 
     /// The session the preview layer renders from.
@@ -27,7 +27,7 @@ final class CameraManager {
     /// startRunning/stopRunning block, so they run off the main thread.
     private let sessionQueue = DispatchQueue(label: "CameraManager.session")
     /// Video frames are delivered on this queue.
-    private let frameQueue = DispatchQueue(label: "CameraManager.frames")
+    private let frameQueue = DispatchQueue(label: "CameraManager.frames", qos: .userInteractive)
     /// Keeps the most recent video frame so a still can be grabbed instantly.
     private let frameGrabber = FrameGrabber()
     /// Converts frames to CGImages. Creating a context is costly, so reuse one.
@@ -83,6 +83,11 @@ final class CameraManager {
         handPose = .empty
     }
 
+    /// Turns mouth tracking on or off. It's only needed while there's frost.
+    func setTracksMouth(_ isOn: Bool) {
+        frameGrabber.setTracksMouth(isOn)
+    }
+
     /// Returns the latest camera frame as an image, mirrored to match the preview.
     func captureStill() -> CGImage? {
         guard let pixelBuffer = frameGrabber.latestFrame() else { return nil }
@@ -132,7 +137,7 @@ final class CameraManager {
 }
 
 /// Receives frames on a background queue, remembers only the newest one,
-/// and runs hand pose detection on each frame.
+/// and runs hand pose and mouth detection on the frames.
 /// A lock protects the stored frame because it is written on the frame queue
 /// and read on the main thread.
 nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
@@ -140,8 +145,9 @@ nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBu
     /// Set once by CameraManager before the session starts.
     var onHandPose: (@Sendable (HandPoseResult) -> Void)?
 
-    /// Joints below this confidence are dropped.
-    private let minimumConfidence: VNConfidence = 0.5
+    /// Joints below this confidence are dropped. Low enough to keep a
+    /// fingertip that's blurred by a fast swipe.
+    private let minimumConfidence: VNConfidence = 0.3
 
     private let lock = NSLock()
     private var latest: CVPixelBuffer?
@@ -155,6 +161,23 @@ nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBu
         return request
     }()
 
+    private var tracksMouth = false
+    private var mouth: MouthPose?
+    private var isFindingMouth = false
+
+    /// Faces get their own queue, so looking for one never holds up the hand.
+    private let faceQueue = DispatchQueue(label: "CameraManager.face", qos: .userInitiated)
+    /// Face detection state. Only touched on the face queue.
+    private let faceRequest = VNDetectFaceLandmarksRequest()
+    private var blowDetector = BlowDetector()
+
+    func setTracksMouth(_ isOn: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        tracksMouth = isOn
+        if !isOn { mouth = nil }
+    }
+
     func latestFrame() -> CVPixelBuffer? {
         lock.lock()
         defer { lock.unlock() }
@@ -167,8 +190,22 @@ nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBu
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         lock.lock()
         latest = pixelBuffer
+        // Every other frame is plenty for a breath. Skip it if the last look
+        // is still going, so they never pile up.
+        let findsMouth = tracksMouth && !isFindingMouth && frameNumber.isMultiple(of: 2)
+        if findsMouth { isFindingMouth = true }
         lock.unlock()
 
+        if findsMouth {
+            nonisolated(unsafe) let frame = pixelBuffer
+            faceQueue.async { [self] in
+                let found = detectMouth(in: frame)
+                lock.lock()
+                mouth = tracksMouth ? found : nil
+                isFindingMouth = false
+                lock.unlock()
+            }
+        }
         detectHands(in: pixelBuffer)
     }
 
@@ -198,6 +235,24 @@ nonisolated final class FrameGrabber: NSObject, AVCaptureVideoDataOutputSampleBu
         }
 
         frameNumber += 1
-        onHandPose?(HandPoseResult(joints: joints, imageSize: imageSize, frameNumber: frameNumber))
+        lock.lock()
+        let mouth = mouth
+        lock.unlock()
+        onHandPose?(HandPoseResult(joints: joints, imageSize: imageSize,
+                                   frameNumber: frameNumber, mouth: mouth))
+    }
+
+    /// Looks at the biggest face, which is the person closest to the camera.
+    private func detectMouth(in pixelBuffer: CVPixelBuffer) -> MouthPose? {
+        let imageSize = CGSize(width: CVPixelBufferGetWidth(pixelBuffer),
+                               height: CVPixelBufferGetHeight(pixelBuffer))
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up)
+        try? handler.perform([faceRequest])
+        let biggest = faceRequest.results?.max { $0.boundingBox.width < $1.boundingBox.width }
+        guard let biggest else {
+            _ = blowDetector.stop()
+            return nil
+        }
+        return blowDetector.mouthPose(of: biggest, imageSize: imageSize)
     }
 }

@@ -4,11 +4,14 @@ import CoreImage.CIFilterBuiltins
 import Observation
 
 /// Shared look of the frost, so the screen and the saved photos match.
-enum FrostStyle {
-    /// Opacity of the white base layer.
-    static let whiteOpacity: CGFloat = 0.55
+nonisolated enum FrostStyle {
+    /// Opacity of the white base layer where the frost is thickest.
+    static let whiteOpacity: CGFloat = 0.85
     /// Opacity of the grain texture drawn over the white.
-    static let textureOpacity: CGFloat = 0.35
+    static let textureOpacity: CGFloat = 0.54
+    /// Mask strength of the frost that's there from the start. Breathing on the
+    /// glass builds it up from here to 1, so a breath shows on frosted glass too.
+    static let startingThickness: CGFloat = 0.65
     /// Size of one texture tile, in view points.
     static let textureTileSize: CGFloat = 256
 
@@ -32,7 +35,7 @@ enum FrostStyle {
 }
 
 /// Owns the frost mask, where opaque means frost is visible and transparent
-/// means it has been wiped away. Drawing happens on a background queue.
+/// means it has been wiped away. In between is thinner frost. Drawing happens on a background queue.
 /// SwiftUI only sees a new snapshot when publishMask() runs.
 @Observable
 final class FrostModel {
@@ -43,52 +46,69 @@ final class FrostModel {
     /// Stored at half resolution, since the edges are soft anyway.
     @ObservationIgnored private let canvas = FrostMaskCanvas(scale: 0.5)
 
-    /// Erases a soft-edged circle from the frost. Point and radius are in view points.
-    /// This only queues drawing into the bitmap. The change appears on screen
-    /// at the next publishMask().
-    func wipe(at point: CGPoint, radius: CGFloat) {
-        canvas.wipe(at: point, radius: radius)
-    }
-
     /// Fills the whole mask again so the frost covers everything.
     func reset() {
         canvas.reset()
         publishMask()
     }
 
+    /// Clears all the frost, leaving bare glass to breathe on.
+    func clear() {
+        canvas.clear()
+        publishMask()
+    }
+
+    /// How far the current breath has spread, in view points, and when it was
+    /// last fed. Nil between breaths.
+    @ObservationIgnored private var breath: (radius: CGFloat, date: Date)?
+
+    /// Called every camera frame with the mouth's position while the person is
+    /// blowing, or nil when they aren't. Frost spreads out from the mouth for
+    /// as long as the breath lasts.
+    func updateBreath(from mouth: CGPoint?, at date: Date = .now) {
+        guard let mouth else {
+            breath = nil
+            return
+        }
+        // Capped, so a stall doesn't make the frost jump.
+        let elapsed = breath.map { min(date.timeIntervalSince($0.date), 0.1) } ?? 0
+        let radius = (breath?.radius ?? 70) + 240 * elapsed
+        breath = (radius, date)
+        canvas.freeze(at: mouth, radius: radius)
+    }
+
     /// Hands SwiftUI a new mask snapshot, if anything was drawn since the last one.
-    /// Call once per frame, after all of that frame's wipes.
+    /// Call once per display frame, after all of that frame's drawing.
     func publishMask() {
         canvas.snapshotIfChanged { image in
             self.maskImage = image
         }
     }
 
-    /// Called every camera frame with the first hand's points, already
-    /// converted to view coordinates. Values are nil when not detected.
+    @ObservationIgnored private var stroke = FrostStroke()
+    @ObservationIgnored private var lastHandSize: CGFloat = 100
+
+    /// Called every camera frame with the hand's points, already converted to
+    /// view coordinates. Values are nil when not detected.
     /// - Parameters:
     ///   - indexTip: Index fingertip.
-    ///   - middleTip: Middle fingertip.
     ///   - handSize: Wrist to middle-finger knuckle distance, in view points.
-    var prevIndex: CGPoint? = nil
-    var lastHandSize: CGFloat = 100
-
-    func updateWipe(indexTip: CGPoint?, middleTip: CGPoint?, handSize: CGFloat?) {   // ← opens
-        guard let index = indexTip else {
-            prevIndex = nil
-            return
+    func updateWipe(indexTip: CGPoint?, handSize: CGFloat?) {
+        if let handSize {
+            lastHandSize = handSize
         }
-        if let newSize = handSize {
-            lastHandSize = newSize
+        stroke.aim(at: indexTip, radius: min(max(lastHandSize * 0.4, 15), 80), now: .now)
+    }
+
+    /// Called every display frame: moves the wipe along and shows the result.
+    func advance() {
+        let dabs = stroke.advance(now: .now)
+        if !dabs.isEmpty {
+            canvas.wipe(dabs)
         }
-        let size = lastHandSize
+        publishMask()
+    }
 
-        let k: CGFloat = 0.4
-        let radius = min(max(size * k, 15), 80)
-
-        wipe(at: index, radius: radius)
-        prevIndex = index
-    }   // ← closes
     /// Rebuilds the mask bitmap for a new view size, keeping existing wipes
     /// by stretching the old mask into the new one.
     func resize(to size: CGSize) {
@@ -96,75 +116,31 @@ final class FrostModel {
         publishMask()
     }
 
-    /// Draws the frost, including wiped areas, over a mirrored camera frame,
-    /// so a photo looks like the screen.
-    ///
-    /// The preview aspect-fills the window, so the edges of the camera frame
-    /// are off screen. The photo is cropped to the visible part first, then
-    /// the frost is drawn over it at the same scale as on screen.
-    /// - Parameters:
-    ///   - photo: The mirrored camera frame.
-    ///   - viewSize: Size of the camera area on screen, in points.
-    func composite(onto photo: CGImage, viewSize: CGSize) -> CGImage? {
-        let imageWidth = CGFloat(photo.width)
-        let imageHeight = CGFloat(photo.height)
-        guard viewSize.width > 0, viewSize.height > 0, imageWidth > 0, imageHeight > 0 else {
-            return nil
-        }
-
-        // Same aspect-fill scale the preview uses: view points per image pixel.
-        let scale = max(viewSize.width / imageWidth, viewSize.height / imageHeight)
-
-        // The visible part of the frame is the view size in image pixels,
-        // centered. Cropping is symmetric, so mirroring doesn't affect it.
-        let visibleWidth = viewSize.width / scale
-        let visibleHeight = viewSize.height / scale
-        let cropRect = CGRect(x: (imageWidth - visibleWidth) / 2,
-                              y: (imageHeight - visibleHeight) / 2,
-                              width: visibleWidth,
-                              height: visibleHeight).integral
-        guard let visible = photo.cropping(to: cropRect) else { return nil }
-
-        let width = visible.width
-        let height = visible.height
-        let fullRect = CGRect(x: 0, y: 0, width: width, height: height)
-        let colorSpace = photo.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-
-        func makeContext() -> CGContext? {
-            CGContext(data: nil, width: width, height: height,
-                      bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        }
-        guard let photoContext = makeContext(), let frostContext = makeContext() else {
-            return nil
-        }
-
-        // 1. Build the frost layer the same way the overlay view does:
+    /// Draws the frost as it looks on screen, wiped areas included, filling an
+    /// empty photo-sized context. PhotoComposer then lays it over the photo.
+    /// - Parameter pointsPerPixel: View points per photo pixel.
+    func draw(in context: CGContext, rect: CGRect, pointsPerPixel: CGFloat) {
+        // 1. Build the layer the same way the overlay view does:
         //    translucent white, then the grain texture on top.
-        frostContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: FrostStyle.whiteOpacity))
-        frostContext.fill(fullRect)
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: FrostStyle.whiteOpacity))
+        context.fill(rect)
         if let texture = FrostStyle.texture {
-            // One tile is 256 view points on screen, which is 256 / scale photo pixels.
-            let tileSize = FrostStyle.textureTileSize / scale
-            frostContext.setAlpha(FrostStyle.textureOpacity)
-            frostContext.draw(texture, in: CGRect(x: 0, y: 0, width: tileSize, height: tileSize),
-                              byTiling: true)
-            frostContext.setAlpha(1)
+            // One tile is 256 view points on screen.
+            let tileSize = FrostStyle.textureTileSize / pointsPerPixel
+            context.setAlpha(FrostStyle.textureOpacity)
+            context.draw(texture, in: CGRect(x: 0, y: 0, width: tileSize, height: tileSize),
+                         byTiling: true)
+            context.setAlpha(1)
         }
 
         // 2. Cut out the wiped areas. destinationIn keeps the frost only where
         //    the mask is opaque. The mask covers the view, and so does the
         //    cropped photo, so it stretches over the full rect.
         if let maskImage {
-            frostContext.setBlendMode(.destinationIn)
-            frostContext.draw(maskImage, in: fullRect)
+            context.setBlendMode(.destinationIn)
+            context.draw(maskImage, in: rect)
+            context.setBlendMode(.normal)
         }
-        guard let frostLayer = frostContext.makeImage() else { return nil }
-
-        // 3. Photo first, frost over it.
-        photoContext.draw(visible, in: fullRect)
-        photoContext.draw(frostLayer, in: fullRect)
-        return photoContext.makeImage()
     }
 }
 
@@ -196,28 +172,91 @@ nonisolated final class FrostMaskCanvas: @unchecked Sendable {
         self.scale = scale
     }
 
-    func wipe(at point: CGPoint, radius: CGFloat) {
+    /// Erases soft-edged circles from the frost.
+    func wipe(_ dabs: [FrostStroke.Dab]) {
         queue.async { [self] in
-            guard let context, let brush, radius > 0 else { return }
+            guard let context, let brush else { return }
             context.saveGState()
             // destinationOut keeps the existing mask but removes alpha wherever
             // the brush is opaque: result = existing * (1 - brushAlpha).
             context.setBlendMode(.destinationOut)
-            context.drawRadialGradient(brush,
-                                       startCenter: point, startRadius: 0,
-                                       endCenter: point, endRadius: radius,
-                                       options: [])
+            for dab in dabs {
+                context.drawRadialGradient(brush,
+                                           startCenter: dab.center, startRadius: 0,
+                                           endCenter: dab.center, endRadius: dab.radius,
+                                           options: [])
+            }
             context.restoreGState()
             hasChanges = true
         }
     }
 
+    /// Thickens the frost in a soft circle, with ice crystals growing at its edge.
+    /// Each call adds a little, so the frost builds up over about half a second.
+    func freeze(at point: CGPoint, radius: CGFloat) {
+        queue.async { [self] in
+            guard let context, let brush, radius > 0 else { return }
+            context.saveGState()
+            context.setAlpha(0.18)
+            context.drawRadialGradient(brush,
+                                       startCenter: point, startRadius: 0,
+                                       endCenter: point, endRadius: radius,
+                                       options: [])
+
+            // More crystals as the edge gets longer.
+            context.setAlpha(0.8)
+            context.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.setLineCap(.round)
+            for _ in 0..<(2 + Int(radius / 90)) {
+                let angle = CGFloat.random(in: 0...(2 * .pi))
+                let distance = radius * .random(in: 0.55...0.95)
+                addCrystal(to: context,
+                           from: CGPoint(x: point.x + cos(angle) * distance,
+                                         y: point.y + sin(angle) * distance),
+                           angle: angle + .random(in: -0.6...0.6),
+                           length: .random(in: 22...60))
+            }
+            context.restoreGState()
+            hasChanges = true
+        }
+    }
+
+    /// Draws a feather of ice: a stem with pairs of barbs that shrink toward the tip.
+    private func addCrystal(to context: CGContext, from start: CGPoint, angle: CGFloat, length: CGFloat) {
+        func end(_ origin: CGPoint, _ angle: CGFloat, _ length: CGFloat) -> CGPoint {
+            CGPoint(x: origin.x + cos(angle) * length, y: origin.y + sin(angle) * length)
+        }
+        context.setLineWidth(2)
+        context.move(to: start)
+        context.addLine(to: end(start, angle, length))
+        context.strokePath()
+
+        context.setLineWidth(1.5)
+        for step in 1...4 {
+            let progress = CGFloat(step) / 5
+            let joint = end(start, angle, length * progress)
+            for side in [-1.0, 1.0] as [CGFloat] {
+                context.move(to: joint)
+                context.addLine(to: end(joint, angle + side * .pi / 3, length * 0.35 * (1 - progress * 0.7)))
+            }
+        }
+        context.strokePath()
+    }
+
     func reset() {
+        fill(thickness: FrostStyle.startingThickness)
+    }
+
+    func clear() {
+        fill(thickness: 0)
+    }
+
+    private func fill(thickness: CGFloat) {
         queue.async { [self] in
             guard let context else { return }
             context.saveGState()
             context.setBlendMode(.copy)
-            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: thickness))
             context.fill(CGRect(origin: .zero, size: viewSize))
             context.restoreGState()
             hasChanges = true
@@ -245,7 +284,7 @@ nonisolated final class FrostMaskCanvas: @unchecked Sendable {
             if let oldMask = context?.makeImage() {
                 newContext.draw(oldMask, in: pixelRect)
             } else {
-                newContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                newContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: FrostStyle.startingThickness))
                 newContext.fill(pixelRect)
             }
 
@@ -293,7 +332,15 @@ struct FrostOverlay: View {
                 Image(decorative: mask, scale: 1)
                     .resizable()
             } else {
-                Color.white
+                Color.white.opacity(FrostStyle.startingThickness)
+            }
+        }
+        .background {
+            // Drives the wipe at the display's pace, not the camera's.
+            TimelineView(.animation(minimumInterval: 1.0 / 60)) { timeline in
+                Color.clear.onChange(of: timeline.date) {
+                    frost.advance()
+                }
             }
         }
         .allowsHitTesting(false)

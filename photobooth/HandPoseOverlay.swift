@@ -19,6 +19,8 @@ nonisolated struct HandPoseResult: Sendable {
     let imageSize: CGSize
     /// Increments every frame, so views can react even when joints repeat.
     let frameNumber: Int
+    /// The closest face's mouth, or nil when there's no face.
+    var mouth: MouthPose?
 
     static let empty = HandPoseResult(joints: [], imageSize: .zero, frameNumber: 0)
 
@@ -28,7 +30,8 @@ nonisolated struct HandPoseResult: Sendable {
     }
 }
 
-/// Draws debug dots for hand joints over the camera preview.
+/// Draws debug dots for hand joints over the camera preview, and a ring on the
+/// mouth that fills in while it counts as blowing.
 struct HandPoseOverlay: View {
     let result: HandPoseResult
 
@@ -49,6 +52,15 @@ struct HandPoseOverlay: View {
                 if joint.isIndexTip {
                     context.stroke(dot, with: .color(.white), lineWidth: 2)
                 }
+            }
+            if let mouth = result.mouth {
+                let center = Self.viewPoint(fromVision: mouth.visionLocation,
+                                            imageSize: result.imageSize, viewSize: size)
+                let ring = Path(ellipseIn: CGRect(x: center.x - 16, y: center.y - 16, width: 32, height: 32))
+                if mouth.isBlowing {
+                    context.fill(ring, with: .color(.cyan))
+                }
+                context.stroke(ring, with: .color(.cyan), lineWidth: 3)
             }
         }
         .allowsHitTesting(false)

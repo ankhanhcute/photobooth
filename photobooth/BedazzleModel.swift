@@ -2,9 +2,9 @@ import SwiftUI
 import AppKit
 import Observation
 
-/// A gem stuck on the strip. Position is in the strip's own unscaled
+/// A gem or sticker stuck on the strip. Position is in the strip's own unscaled
 /// points, so it's the same on screen at any window size and in the PNG.
-struct PlacedGem: Identifiable {
+struct PlacedGem: Identifiable, Equatable {
     let id: UUID
     let kind: GemKind
     var position: CGPoint
@@ -18,6 +18,15 @@ struct PlacedGem: Identifiable {
     var size: CGFloat { kind.placedSize * scale }
 
     static let scaleRange: ClosedRange<CGFloat> = 0.5...2.5
+}
+
+/// What the tray along the bottom is showing.
+enum TrayTab: String, CaseIterable, Identifiable {
+    case frames = "Frames"
+    case stickers = "Stickers"
+    case gems = "Gems"
+
+    var id: Self { self }
 }
 
 /// What the mouse is doing right now.
@@ -48,7 +57,9 @@ struct SparkleBurst: Identifiable {
 struct BedazzleLayout {
     /// Room at the top for the title bar and the buttons.
     static let topBarHeight: CGFloat = 84
-    static let trayHeight: CGFloat = 150
+    static let trayHeight: CGFloat = 162
+    /// Room in the tray for the tabs and the hint.
+    static let trayHeaderHeight: CGFloat = 38
     static let margin: CGFloat = 12
     static let trayRows = 2
     /// Slot pitch. Big enough for a 40 pt gem plus hover lift.
@@ -91,11 +102,11 @@ struct BedazzleLayout {
                            y: stripArea.midY - shownSize.height / 2,
                            width: shownSize.width, height: shownSize.height)
 
-        // Tray slots in a horizontally scrolling grid, below a small label.
+        // Tray slots in a horizontally scrolling grid, below the tabs.
         // Filled column by column, so scrolling reveals gems in order.
         let columns = max(1, Int((Double(itemCount) / Double(Self.trayRows)).rounded(.up)))
-        slotArea = CGRect(x: trayRect.minX + 10, y: trayRect.minY + 28,
-                          width: max(0, trayRect.width - 20), height: max(0, trayRect.height - 36))
+        slotArea = CGRect(x: trayRect.minX + 10, y: trayRect.minY + Self.trayHeaderHeight,
+                          width: max(0, trayRect.width - 20), height: max(0, trayRect.height - Self.trayHeaderHeight - 8))
         slotSize = max(0, min(Self.maxSlotSize, slotArea.height / CGFloat(Self.trayRows)))
         gridWidth = slotSize * CGFloat(columns)
         contentWidth = max(gridWidth, slotArea.width)
@@ -130,9 +141,22 @@ struct BedazzleLayout {
 @Observable
 final class BedazzleModel {
     let photos: [CGImage]
-    let trayItems = GemKind.trayItems
+    /// The design behind the photos.
+    var frame = StripFrame.classic
+    var trayTab = TrayTab.frames
+
+    /// Decorations in the open tray tab. The frames tab draws its own content.
+    var trayItems: [GemKind] {
+        switch trayTab {
+        case .frames: []
+        case .stickers: GemKind.cuteStickers
+        case .gems: GemKind.gems
+        }
+    }
 
     private(set) var placed: [PlacedGem] = []
+    /// The strip as it was last saved, or nil if it never was.
+    private var saved: (frameID: String, placed: [PlacedGem])?
     private(set) var drag: BedazzleDrag = .none
     /// Where the pointer is during a drag.
     private(set) var dragLocation: CGPoint = .zero
@@ -147,6 +171,16 @@ final class BedazzleModel {
     var layout: BedazzleLayout {
         BedazzleLayout(canvasSize: canvasSize, stripNaturalSize: stripNaturalSize,
                        itemCount: trayItems.count)
+    }
+
+    /// True until the strip is saved, and again after any change to it.
+    var hasUnsavedChanges: Bool {
+        guard let saved else { return true }
+        return saved.frameID != frame.id || saved.placed != placed
+    }
+
+    func markSaved() {
+        saved = (frame.id, placed)
     }
 
     /// The gem being moved, which the strip hides while its copy follows the pointer.

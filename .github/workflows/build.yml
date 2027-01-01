@@ -1,0 +1,28 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # GitHub's image with macOS 27 and Xcode 27, which the app requires.
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the app
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project photobooth.xcodeproj \
+            -target photobooth \
+            -configuration Debug \
+            -sdk macosx \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO | tee build.log
+      - name: Show errors and warnings
+        if: always()
+        run: grep -E "(error|warning):" build.log | sort -u | head -40 || true

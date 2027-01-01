@@ -81,6 +81,27 @@ struct FrostedPillButtonStyle: ButtonStyle {
     }
 }
 
+/// An on/off pill: pink with a rose outline when on, frosted white when off.
+struct PillToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button {
+            configuration.isOn.toggle()
+        } label: {
+            configuration.label
+                .foregroundStyle(configuration.isOn ? Theme.rose : Theme.secondaryText)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background {
+                    FrostedGlass(shape: Capsule())
+                        .overlay(Capsule().fill(Theme.blush.opacity(configuration.isOn ? 1 : 0)))
+                        .overlay(Capsule().strokeBorder(Theme.rose.opacity(configuration.isOn ? 0.6 : 0), lineWidth: 1.5))
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
+    }
+}
+
 #Preview("Theme") {
     VStack(spacing: 20) {
         HStack(spacing: 12) {
