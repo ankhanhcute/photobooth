@@ -13,7 +13,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - run: cp .github/Harness.swift photobooth/MyApp.swift
       - name: Build the app
         run: |
           set -o pipefail
@@ -27,16 +26,3 @@ jobs:
       - name: Show errors and warnings
         if: always()
         run: grep -E "(error|warning):" build.log | sort -u | head -40 || true
-      - name: Render
-        timeout-minutes: 3
-        run: |
-          mkdir -p /tmp/out
-          curl -sSfL -o /tmp/face.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png
-          build/Debug/photobooth.app/Contents/MacOS/photobooth & P=$!
-          (sleep 100; kill $P) & wait $P || true
-          cd /tmp/out; ls -la
-          for f in *.png; do
-            case $f in strip*) Z=900;; *) Z=1100;; esac
-            sips -s format jpeg -s formatOptions 70 -Z $Z $f --out ${f%.png}.jpg >/dev/null
-            echo "@@FILE ${f%.png}.jpg"; base64 -b 3000 -i ${f%.png}.jpg; echo "@@END"
-          done
