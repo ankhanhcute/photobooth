@@ -6,12 +6,12 @@ import Observation
 /// Shared look of the frost, so the screen and the saved photos match.
 nonisolated enum FrostStyle {
     /// Opacity of the white base layer where the frost is thickest.
-    static let whiteOpacity: CGFloat = 0.74
+    static let whiteOpacity: CGFloat = 0.85
     /// Opacity of the grain texture drawn over the white.
-    static let textureOpacity: CGFloat = 0.47
+    static let textureOpacity: CGFloat = 0.54
     /// Mask strength of the frost that's there from the start. Breathing on the
     /// glass builds it up from here to 1, so a breath shows on frosted glass too.
-    static let startingThickness: CGFloat = 0.75
+    static let startingThickness: CGFloat = 0.65
     /// Size of one texture tile, in view points.
     static let textureTileSize: CGFloat = 256
 
@@ -192,12 +192,12 @@ nonisolated final class FrostMaskCanvas: @unchecked Sendable {
     }
 
     /// Thickens the frost in a soft circle, with ice crystals growing at its edge.
-    /// Each call adds a little, so the frost builds up over about a second.
+    /// Each call adds a little, so the frost builds up over about half a second.
     func freeze(at point: CGPoint, radius: CGFloat) {
         queue.async { [self] in
             guard let context, let brush, radius > 0 else { return }
             context.saveGState()
-            context.setAlpha(0.12)
+            context.setAlpha(0.18)
             context.drawRadialGradient(brush,
                                        startCenter: point, startRadius: 0,
                                        endCenter: point, endRadius: radius,
