@@ -20,7 +20,7 @@ A macOS photo booth app written in Swift and SwiftUI. Your camera view is covere
 
 ## Add your own
 - **Frames:** describe a new one in `StripFrames.swift`
-- **Stickers:** draw one in `Tools/make-art.mjs`, run it with Node, and list it in `CuteStickers.swift`
+- **Stickers:** draw one in `Tools/make-art.mjs`, run it with Node, and list it in `CuteStickers.swift`. The script needs Playwright first: `npm install --no-save playwright && npx playwright install chromium`
 
 ## Run it
 Open `photobooth.xcodeproj` in Xcode 27 on macOS 27, press Run, and allow camera access.

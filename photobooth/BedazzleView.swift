@@ -205,7 +205,8 @@ struct BedazzleView: View {
             return false
         }
         do {
-            try data.write(to: url)
+            // Atomic, so a save that gets cut off never ruins an existing file.
+            try data.write(to: url, options: .atomic)
         } catch {
             errorMessage = error.localizedDescription
             return false
