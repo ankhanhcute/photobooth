@@ -120,6 +120,25 @@ final class SnowModel {
         }
     }
 
+    /// Draws the flakes where they are right now over a photo.
+    /// - Parameter pointsPerPixel: View points per photo pixel.
+    func draw(in context: CGContext, rect: CGRect, pointsPerPixel: CGFloat) {
+        let sprites = SnowSprites.images
+        guard !sprites.isEmpty else { return }
+        context.saveGState()
+        for flake in flakes {
+            let drawSize = flake.size * SnowSprites.drawScale / pointsPerPixel
+            // Core Graphics counts y up from the bottom, so flip it.
+            let center = CGPoint(x: flake.position.x / pointsPerPixel,
+                                 y: rect.height - flake.position.y / pointsPerPixel)
+            context.setAlpha(flake.opacity)
+            context.draw(sprites[min(max(flake.blurLevel, 0), sprites.count - 1)],
+                         in: CGRect(x: center.x - drawSize / 2, y: center.y - drawSize / 2,
+                                    width: drawSize, height: drawSize))
+        }
+        context.restoreGState()
+    }
+
     // MARK: - Depth mappings
 
     /// Core diameter. Cubic, so most depths stay small and only the nearest

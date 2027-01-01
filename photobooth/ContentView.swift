@@ -14,6 +14,11 @@ struct ContentView: View {
     @State private var bedazzle: BedazzleModel?
     @State private var frost = FrostModel()
     @State private var snow = SnowModel()
+    /// Remembered between launches.
+    @AppStorage("showsFrost") private var showsFrost = true
+    @AppStorage("showsSnow") private var showsSnow = true
+    /// Set from the View menu, for checking the hand tracking.
+    @AppStorage("showsHandDots") private var showsHandDots = false
     /// Size of the camera area, used to convert hand points to view points.
     @State private var viewSize: CGSize = .zero
 
@@ -21,14 +26,18 @@ struct ContentView: View {
         ZStack {
             CameraPreviewView(session: camera.session)
 
-            // Frost sits right above the camera, so the debug dots stay visible.
-            FrostOverlay(frost: frost)
+            // Frost sits right above the camera, with the falling snow over it.
+            if showsFrost {
+                FrostOverlay(frost: frost)
+            }
+            if showsSnow {
+                SnowOverlay(snow: snow)
+            }
 
-            // Falling snow, above the frost and below the debug dots.
-            SnowOverlay(snow: snow)
-
-            // Debug dots for detected hand joints.
-            HandPoseOverlay(result: camera.handPose)
+            // Debug dots for detected hand joints, above everything.
+            if showsHandDots {
+                HandPoseOverlay(result: camera.handPose)
+            }
 
             switch camera.status {
             case .unauthorized:
@@ -63,7 +72,7 @@ struct ContentView: View {
         }
         .overlay(alignment: .bottom) {
             if !isShooting && bedazzle == nil {
-                HStack(spacing: 12) {
+                VStack(spacing: 14) {
                     Button {
                         Task { await takePhotoStrip() }
                     } label: {
@@ -73,12 +82,20 @@ struct ContentView: View {
                     .buttonStyle(PrimaryPillButtonStyle())
                     .disabled(camera.status != .running)
 
-                    Button {
-                        frost.reset()
-                    } label: {
-                        Label("Reset frost", systemImage: "snowflake")
+                    HStack(spacing: 10) {
+                        Toggle("Frost", systemImage: "snowflake", isOn: $showsFrost)
+                        Toggle("Snow", systemImage: "cloud.snow", isOn: $showsSnow)
+                        if showsFrost {
+                            Button {
+                                frost.reset()
+                            } label: {
+                                Label("Reset frost", systemImage: "arrow.counterclockwise")
+                            }
+                            .buttonStyle(FrostedPillButtonStyle())
+                        }
                     }
-                    .buttonStyle(FrostedPillButtonStyle())
+                    .toggleStyle(PillToggleStyle())
+                    .font(.system(.body, design: .rounded).bold())
                 }
                 .font(.system(.title3, design: .rounded).bold())
                 .padding(.bottom, 28)
@@ -88,6 +105,10 @@ struct ContentView: View {
         .ignoresSafeArea()
         .onChange(of: camera.handPose.frameNumber) {
             handleHandPose(camera.handPose)
+        }
+        .onChange(of: showsFrost) {
+            // Switching it back on starts with fresh frost.
+            if showsFrost { frost.reset() }
         }
         .task { await camera.start() }
         .onDisappear { camera.stop() }
@@ -115,9 +136,11 @@ struct ContentView: View {
                 countdown = nil
             }
             if let frame = camera.captureStill() {
-                // Add the frost as it looks on screen right now. If that
-                // fails, keep the plain frame rather than losing the shot.
-                photos.append(frost.composite(onto: frame, viewSize: viewSize) ?? frame)
+                // Add the frost and snow as they look on screen right now. If
+                // that fails, keep the plain frame rather than losing the shot.
+                photos.append(PhotoComposer.compose(frame, viewSize: viewSize,
+                                                    frost: showsFrost ? frost : nil,
+                                                    snow: showsSnow ? snow : nil) ?? frame)
             }
             flash()
 
@@ -148,13 +171,17 @@ struct ContentView: View {
         }
 
         let indexTip = viewPoint(.indexTip)
-        frost.updateWipe(indexTip: indexTip,
-                         middleTip: viewPoint(.middleTip),
-                         handSize: handSize)
-        // One snapshot per frame, after all of this frame's wipes.
-        frost.publishMask()
+        if showsFrost {
+            frost.updateWipe(indexTip: indexTip,
+                             middleTip: viewPoint(.middleTip),
+                             handSize: handSize)
+            // One snapshot per frame, after all of this frame's wipes.
+            frost.publishMask()
+        }
 
-        snow.pushSnow(from: indexTip)
+        if showsSnow {
+            snow.pushSnow(from: indexTip)
+        }
     }
 
     /// A frosted white card for camera problems, readable over any background.

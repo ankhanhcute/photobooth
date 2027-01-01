@@ -96,75 +96,31 @@ final class FrostModel {
         publishMask()
     }
 
-    /// Draws the frost, including wiped areas, over a mirrored camera frame,
-    /// so a photo looks like the screen.
-    ///
-    /// The preview aspect-fills the window, so the edges of the camera frame
-    /// are off screen. The photo is cropped to the visible part first, then
-    /// the frost is drawn over it at the same scale as on screen.
-    /// - Parameters:
-    ///   - photo: The mirrored camera frame.
-    ///   - viewSize: Size of the camera area on screen, in points.
-    func composite(onto photo: CGImage, viewSize: CGSize) -> CGImage? {
-        let imageWidth = CGFloat(photo.width)
-        let imageHeight = CGFloat(photo.height)
-        guard viewSize.width > 0, viewSize.height > 0, imageWidth > 0, imageHeight > 0 else {
-            return nil
-        }
-
-        // Same aspect-fill scale the preview uses: view points per image pixel.
-        let scale = max(viewSize.width / imageWidth, viewSize.height / imageHeight)
-
-        // The visible part of the frame is the view size in image pixels,
-        // centered. Cropping is symmetric, so mirroring doesn't affect it.
-        let visibleWidth = viewSize.width / scale
-        let visibleHeight = viewSize.height / scale
-        let cropRect = CGRect(x: (imageWidth - visibleWidth) / 2,
-                              y: (imageHeight - visibleHeight) / 2,
-                              width: visibleWidth,
-                              height: visibleHeight).integral
-        guard let visible = photo.cropping(to: cropRect) else { return nil }
-
-        let width = visible.width
-        let height = visible.height
-        let fullRect = CGRect(x: 0, y: 0, width: width, height: height)
-        let colorSpace = photo.colorSpace ?? CGColorSpaceCreateDeviceRGB()
-
-        func makeContext() -> CGContext? {
-            CGContext(data: nil, width: width, height: height,
-                      bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
-                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        }
-        guard let photoContext = makeContext(), let frostContext = makeContext() else {
-            return nil
-        }
-
-        // 1. Build the frost layer the same way the overlay view does:
+    /// Draws the frost as it looks on screen, wiped areas included, filling an
+    /// empty photo-sized context. PhotoComposer then lays it over the photo.
+    /// - Parameter pointsPerPixel: View points per photo pixel.
+    func draw(in context: CGContext, rect: CGRect, pointsPerPixel: CGFloat) {
+        // 1. Build the layer the same way the overlay view does:
         //    translucent white, then the grain texture on top.
-        frostContext.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: FrostStyle.whiteOpacity))
-        frostContext.fill(fullRect)
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: FrostStyle.whiteOpacity))
+        context.fill(rect)
         if let texture = FrostStyle.texture {
-            // One tile is 256 view points on screen, which is 256 / scale photo pixels.
-            let tileSize = FrostStyle.textureTileSize / scale
-            frostContext.setAlpha(FrostStyle.textureOpacity)
-            frostContext.draw(texture, in: CGRect(x: 0, y: 0, width: tileSize, height: tileSize),
-                              byTiling: true)
-            frostContext.setAlpha(1)
+            // One tile is 256 view points on screen.
+            let tileSize = FrostStyle.textureTileSize / pointsPerPixel
+            context.setAlpha(FrostStyle.textureOpacity)
+            context.draw(texture, in: CGRect(x: 0, y: 0, width: tileSize, height: tileSize),
+                         byTiling: true)
+            context.setAlpha(1)
         }
 
         // 2. Cut out the wiped areas. destinationIn keeps the frost only where
         //    the mask is opaque. The mask covers the view, and so does the
         //    cropped photo, so it stretches over the full rect.
         if let maskImage {
-            frostContext.setBlendMode(.destinationIn)
-            frostContext.draw(maskImage, in: fullRect)
+            context.setBlendMode(.destinationIn)
+            context.draw(maskImage, in: rect)
+            context.setBlendMode(.normal)
         }
-        guard let frostLayer = frostContext.makeImage() else { return nil }
-
-        // 3. Photo first, frost over it.
-        photoContext.draw(visible, in: fullRect)
-        photoContext.draw(frostLayer, in: fullRect)
-        return photoContext.makeImage()
     }
 }
 

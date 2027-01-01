@@ -2,14 +2,15 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-/// The strip with its gems. This exact view is shown on screen (scaled to
+/// The strip with its frame, gems, and stickers. This exact view is shown on screen (scaled to
 /// fit) and rendered to the PNG, so the saved file matches the screen.
 struct DecoratedStripView: View {
     let photos: [CGImage]
+    let design: StripFrame
     let gems: [PlacedGem]
 
     var body: some View {
-        PhotoStripView(photos: photos)
+        PhotoStripView(photos: photos, design: design)
             .overlay(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
                     ForEach(gems) { gem in
@@ -36,12 +37,17 @@ struct BedazzleView: View {
     /// Every drag and hover location is measured in this one space, the same
     /// space the layout uses, so pointer points and gem positions line up.
     static let space = "bedazzle"
+    /// Width of the saved PNG in pixels. Sharp on a printed 2 x 6 inch strip,
+    /// and enough to keep the detail of a 1080p camera.
+    static let exportWidth: CGFloat = 1800
 
     let model: BedazzleModel
     let onDone: () -> Void
 
     @State private var errorMessage: String?
     @State private var eventMonitor: Any?
+    @State private var isConfirmingDone = false
+    @State private var isSaving = false
 
     var body: some View {
         let layout = model.layout
@@ -54,7 +60,7 @@ struct BedazzleView: View {
             Rectangle()
                 .fill(Theme.background)
 
-            DecoratedStripView(photos: model.photos, gems: visibleGems)
+            DecoratedStripView(photos: model.photos, design: model.frame, gems: visibleGems)
                 .overlay { GlintLayer(gems: visibleGems) }
                 .fixedSize()
                 // Natural size, measured before scaling.
@@ -103,6 +109,18 @@ struct BedazzleView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        .alert("Save your strip first?", isPresented: $isConfirmingDone) {
+            Button("Save…") {
+                Task {
+                    // Stay here if the save was cancelled or failed.
+                    if await save() { onDone() }
+                }
+            }
+            Button("Don't Save", role: .destructive, action: onDone)
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("If you don't save it, these photos will be lost.")
+        }
     }
 
     private var buttons: some View {
@@ -116,14 +134,22 @@ struct BedazzleView: View {
             .disabled(model.placed.isEmpty)
 
             Button {
-                save()
+                Task { await save() }
             } label: {
                 Label("Save as PNG…", systemImage: "square.and.arrow.down")
             }
             .buttonStyle(PrimaryPillButtonStyle())
+            .disabled(isSaving)
 
-            Button("Done", action: onDone)
-                .buttonStyle(FrostedPillButtonStyle())
+            Button("Done") {
+                if model.hasUnsavedChanges {
+                    isConfirmingDone = true
+                } else {
+                    onDone()
+                }
+            }
+            .buttonStyle(FrostedPillButtonStyle())
+            .disabled(isSaving)
         }
         .font(.system(.body, design: .rounded).bold())
         .frame(maxWidth: .infinity)
@@ -151,25 +177,41 @@ struct BedazzleView: View {
         eventMonitor = nil
     }
 
-    /// Renders the decorated strip at 2x and writes it where the user picks.
-    private func save() {
-        let renderer = ImageRenderer(content: DecoratedStripView(photos: model.photos, gems: model.placed))
-        renderer.scale = 2
-        guard let image = renderer.cgImage,
-              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-            errorMessage = "The photo strip couldn't be rendered."
-            return
-        }
+    /// Asks where to save, then renders the decorated strip and writes it there.
+    /// Returns true once the file is written.
+    @discardableResult
+    private func save() async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        defer { isSaving = false }
 
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = "PhotoStrip.png"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Attached to the window, so the strip can't change while it's open.
+        let response = if let window = NSApp.mainWindow {
+            await panel.beginSheetModal(for: window)
+        } else {
+            await panel.begin()
+        }
+        guard response == .OK, let url = panel.url else { return false }
+
+        let renderer = ImageRenderer(content: DecoratedStripView(photos: model.photos, design: model.frame,
+                                                                 gems: model.placed))
+        renderer.scale = Self.exportWidth / PhotoStripView.width
+        guard let image = renderer.cgImage,
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            errorMessage = "The photo strip couldn't be rendered."
+            return false
+        }
         do {
             try data.write(to: url)
         } catch {
             errorMessage = error.localizedDescription
+            return false
         }
+        model.markSaved()
+        return true
     }
 }
 
@@ -210,7 +252,8 @@ struct PlacedGemHandles: View {
     }
 }
 
-/// The gem tray along the bottom: a horizontally scrolling grid.
+/// The tray along the bottom: tabs for frames, stickers, and gems, over a
+/// horizontally scrolling row or grid.
 struct GemTrayView: View {
     let model: BedazzleModel
 
@@ -223,26 +266,58 @@ struct GemTrayView: View {
                 .position(x: layout.trayRect.midX, y: layout.trayRect.midY)
                 .allowsHitTesting(false)
 
-            Text("Drag gems onto the strip ✨  ⌥-drag to rotate · scroll or pinch to resize · double-click or right-click to delete")
-                .font(.system(.caption, design: .rounded).bold())
-                .foregroundStyle(Theme.secondaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .frame(width: layout.trayRect.width - 24)
-                .position(x: layout.trayRect.midX, y: layout.trayRect.minY + 15)
-                .allowsHitTesting(false)
-
-            ScrollView(.horizontal) {
-                ZStack(alignment: .topLeading) {
-                    ForEach(Array(model.trayItems.enumerated()), id: \.offset) { index, kind in
-                        TraySlotView(kind: kind, slotSize: layout.slotSize * 0.94, model: model)
-                            .position(layout.slotContentCenter(index))
+            HStack(spacing: 14) {
+                Picker("Tray", selection: Bindable(model).trayTab) {
+                    ForEach(TrayTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
                     }
                 }
-                .frame(width: layout.contentWidth, height: layout.slotArea.height)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+
+                Text(hint)
+                    .font(.system(.caption, design: .rounded).bold())
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             }
+            .frame(width: max(0, layout.trayRect.width - 24))
+            .position(x: layout.trayRect.midX, y: layout.trayRect.minY + 20)
+
+            ScrollView(.horizontal) {
+                if model.trayTab == .frames {
+                    HStack(spacing: 2) {
+                        ForEach(StripFrame.all) { frame in
+                            FrameSwatch(design: frame, isSelected: frame.id == model.frame.id) {
+                                model.frame = frame
+                            }
+                        }
+                    }
+                    .frame(minWidth: layout.slotArea.width, minHeight: layout.slotArea.height)
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(Array(model.trayItems.enumerated()), id: \.element) { index, kind in
+                            TraySlotView(kind: kind, slotSize: layout.slotSize * 0.94, model: model)
+                                .position(layout.slotContentCenter(index))
+                        }
+                    }
+                    .frame(width: layout.contentWidth, height: layout.slotArea.height)
+                }
+            }
+            // A new scroll view per tab, so each one starts at its beginning.
+            .id(model.trayTab)
             .frame(width: layout.slotArea.width, height: layout.slotArea.height)
             .position(x: layout.slotArea.midX, y: layout.slotArea.midY)
+        }
+    }
+
+    private var hint: String {
+        switch model.trayTab {
+        case .frames:
+            "Pick a frame for your strip ✨"
+        case .stickers, .gems:
+            "Drag onto the strip ✨  ⌥-drag to rotate · scroll or pinch to resize · double-click or right-click to delete"
         }
     }
 }
@@ -263,8 +338,8 @@ struct TraySlotView: View {
                 .overlay(Circle().strokeBorder(isHovered ? Theme.blushBorder : Color.black.opacity(0.05),
                                                lineWidth: 1))
                 .shadow(color: Theme.shadow, radius: 3, y: 1.5)
-            // Natural size and aspect ratio, same as on the strip.
-            GemView(kind: kind, size: kind.placedSize)
+            // Gems are shown at the size they have on the strip.
+            GemView(kind: kind, size: kind.traySize)
                 .shadow(color: .black.opacity(0.18), radius: 1.5, y: 1)
         }
         .frame(width: slotSize, height: slotSize)
@@ -373,7 +448,7 @@ struct GlintLayer: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
             Canvas { context, _ in
-                for gem in gems where gem.glintSeed < Self.twinklingShare {
+                for gem in gems where gem.kind.twinkles && gem.glintSeed < Self.twinklingShare {
                     // 0...1 within the twinkling group, for per-gem variety.
                     let seed = gem.glintSeed / Self.twinklingShare
                     // Each gem has its own rhythm: a twinkle every 3 to 8 seconds.

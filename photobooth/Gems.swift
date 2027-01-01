@@ -17,36 +17,22 @@ enum GemColor: CaseIterable, Hashable {
     }
 }
 
-/// One decoration from the asset catalog, gem_01 through gem_48.
+/// One decoration from the asset catalog: a gem, gem_01 through gem_48, or one
+/// of the cute stickers in CuteStickers.swift.
 struct GemKind: Hashable {
-    /// 1...48.
-    let number: Int
+    let assetName: String
+    /// Longest side on the strip, in the strip's own points. Used for drawing
+    /// and hit testing. The image keeps its natural aspect ratio.
+    let placedSize: CGFloat
+    /// Color used for this decoration's sparkle burst.
+    let sparkleColor: Color
+    /// Gems catch the light now and then. Paper stickers don't.
+    let twinkles: Bool
 
-    var assetName: String {
-        String(format: "gem_%02d", number)
-    }
+    /// Longest side in the tray, where big stickers are shrunk to fit a slot.
+    var traySize: CGFloat { min(placedSize, 42) }
 
-    /// Size on the strip, in the strip's own points, at the image's natural
-    /// aspect ratio. The longest side is 24–40 pt.
-    var displaySize: CGSize {
-        Self.pointSizes[number] ?? CGSize(width: 32, height: 32)
-    }
-
-    /// Longest side on the strip. Used for drawing and hit testing.
-    var placedSize: CGFloat {
-        let size = displaySize
-        return max(size.width, size.height)
-    }
-
-    /// Color used for this gem's sparkle burst.
-    var sparkleColor: Color {
-        GemColor.allCases[(number - 1) % GemColor.allCases.count].sparkle
-    }
-
-    /// Tray contents, in asset order.
-    static let trayItems: [GemKind] = (1...48).map { GemKind(number: $0) }
-
-    /// Point size of each image, read once from the asset catalog.
+    /// The gems, in asset order.
     ///
     /// The catalog images were pre-rendered at exactly their display size:
     /// 1x, 2x, and 3x versions, downsampled from the HD originals with a
@@ -54,15 +40,14 @@ struct GemKind: Hashable {
     /// trimmed. Sizes keep the originals' relative scale (a big pearl is
     /// about twice a small one), clamped to 24–40 pt on the longest side.
     /// Drawing at that size means no resampling on screen, so gems stay crisp.
-    private static let pointSizes: [Int: CGSize] = {
-        var sizes: [Int: CGSize] = [:]
-        for number in 1...48 {
-            if let image = NSImage(named: String(format: "gem_%02d", number)) {
-                sizes[number] = image.size
-            }
-        }
-        return sizes
-    }()
+    static let gems: [GemKind] = (1...48).map { number in
+        let assetName = String(format: "gem_%02d", number)
+        let size = NSImage(named: assetName)?.size ?? CGSize(width: 32, height: 32)
+        return GemKind(assetName: assetName,
+                       placedSize: max(size.width, size.height),
+                       sparkleColor: GemColor.allCases[(number - 1) % GemColor.allCases.count].sparkle,
+                       twinkles: true)
+    }
 }
 
 // MARK: - Gem view
@@ -106,7 +91,7 @@ enum Sparkle {
 
 #Preview("Gem tray") {
     LazyVGrid(columns: Array(repeating: GridItem(.fixed(52)), count: 8)) {
-        ForEach(GemKind.trayItems, id: \.self) { kind in
+        ForEach(GemKind.gems, id: \.self) { kind in
             GemView(kind: kind, size: kind.placedSize)
                 .frame(width: 52, height: 52)
         }

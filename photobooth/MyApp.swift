@@ -1,6 +1,8 @@
 import SwiftUI
 
 @main struct MyApp: App {
+    @AppStorage("showsHandDots") private var showsHandDots = false
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -8,6 +10,11 @@ import SwiftUI
                 // alerts, and the save panel match the white theme even in Dark Mode.
                 .preferredColorScheme(.light)
                 .tint(Theme.rose)
+        }
+        .commands {
+            CommandGroup(after: .toolbar) {
+                Toggle("Show Hand Tracking Dots", isOn: $showsHandDots)
+            }
         }
     }
 }
