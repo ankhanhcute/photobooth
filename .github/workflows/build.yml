@@ -31,7 +31,7 @@ jobs:
         timeout-minutes: 3
         run: |
           mkdir -p /tmp/out
-          curl -sSfL -o /tmp/face.png https://raw.githubusercontent.com/scikit-image/scikit-image/main/skimage/data/astronaut.png
+          curl -sSfL -o /tmp/face.png https://raw.githubusercontent.com/scikit-image/scikit-image/v0.24.0/skimage/data/astronaut.png
           build/Debug/photobooth.app/Contents/MacOS/photobooth & P=$!
           (sleep 100; kill $P) & wait $P || true
           cd /tmp/out; ls -la
